@@ -1695,7 +1695,7 @@
       <div class="modal-header-row">
         <div>
           <h3>Mi menú por defecto</h3>
-          <p>Aplica a tus próximos días abiertos</p>
+          <p>Tu preferencia habitual de comedor</p>
         </div>
         <button class="btn-x-sm" onclick="cerrarModalMenuDefecto()" title="Cerrar">✕</button>
       </div>
@@ -1709,14 +1709,14 @@
           <button type="button" class="def-seg-btn" id="def-des-OP3" onclick="seleccionarDefDesayunoModal('OP3')">Opc. 3</button>
         </div>
         <div class="def-pan-row" id="wrap-def-panes" style="display:none;">
-          <select id="sel-def-pan1" class="def-pan-select" title="Primer pan"></select>
-          <select id="sel-def-pan2" class="def-pan-select" title="Segundo pan"></select>
+          <select id="sel-def-pan1" class="def-pan-select" title="Primer pan" onchange="actualizarAvisoVigenciaDefectoModal()"></select>
+          <select id="sel-def-pan2" class="def-pan-select" title="Segundo pan" onchange="actualizarAvisoVigenciaDefectoModal()"></select>
           <span id="lbl-def-huevo" style="display:none; font-size:13px; font-weight:700; color:#7c2d12; white-space:nowrap;">+ 1 huevo</span>
         </div>
         <div class="def-info-chip" id="lbl-def-op2" style="display:none;">3 huevos + bebida</div>
       </div>
 
-      <div class="def-section" style="margin-bottom:18px;">
+      <div class="def-section" style="margin-bottom:14px;">
         <span class="def-lbl">Almuerzo</span>
         <div class="def-seg-bar">
           <button type="button" class="def-seg-btn" id="def-alm-NO" onclick="seleccionarDefAlmuerzoModal('NO')">No</button>
@@ -1724,6 +1724,8 @@
           <button type="button" class="def-seg-btn" id="def-alm-ALTERNATIVO" onclick="seleccionarDefAlmuerzoModal('ALTERNATIVO')">Alternativo</button>
         </div>
       </div>
+
+      <div id="box-vigencia-defecto" style="background:#f8fafc; border:1px solid var(--border); border-radius:10px; padding:9px 12px; font-size:12.4px; font-weight:600; color:#475569; margin-bottom:14px; text-align:left; line-height:1.4;"></div>
 
       <button class="btn btn-primary" id="btn-guardar-menu-defecto" style="padding:13px; font-size:15px;" onclick="guardarMenuDefectoUsuario()">
         Guardar
@@ -2128,7 +2130,6 @@
 
     function estaEnAusenciaGrupalApp(fechaStr, tipoServicio, areaColab, cfgObj) {
       const areaNorm = String(areaColab || '').trim();
-      if (!areaNorm) return false;
       const cfg = cfgObj || STATE.configApp || {};
       const lista = Array.isArray(cfg.ausenciasGrupales) ? cfg.ausenciasGrupales : [];
       for (let i = 0; i < lista.length; i++) {
@@ -2136,7 +2137,8 @@
         if (!c || !c.inicio || !c.fin) continue;
         if (fechaStr < c.inicio || fechaStr > c.fin) continue;
         const areas = Array.isArray(c.areas) ? c.areas : [];
-        if (!areas.includes(areaNorm)) continue;
+        const esTodas = !!c.aplicaATodos || (areas.length >= 8);
+        if (!esTodas && (!areaNorm || !areas.includes(areaNorm))) continue;
         if (c.inicio === c.fin) {
           if (tipoServicio === 'DESAYUNO' && !c.inicioHabilitarDesayuno) return true;
           if (tipoServicio === 'ALMUERZO' && !c.inicioHabilitarAlmuerzo) return true;
@@ -2357,11 +2359,13 @@
       return (v !== undefined && v !== null && String(v).trim() !== '' && String(v) !== 'undefined') ? v : fallback;
     }
 
-    function mostrarToast(msg) {
+    let TIMER_TOAST_APP = null;
+    function mostrarToast(msg, duracionMs = 3000) {
       const t = document.getElementById('toast');
       t.textContent = msg;
       t.style.display = 'block';
-      setTimeout(() => { t.style.display = 'none'; }, 3000);
+      if (TIMER_TOAST_APP) clearTimeout(TIMER_TOAST_APP);
+      TIMER_TOAST_APP = setTimeout(() => { t.style.display = 'none'; }, duracionMs);
     }
 
     function extraerPrimerNombreCliente(usuarioObj) {
@@ -2715,12 +2719,76 @@
       const almIni = (STATE.usuario.almDef === 'REGULAR' || STATE.usuario.almDef === 'ALTERNATIVO') ? STATE.usuario.almDef : 'NO';
       seleccionarDefDesayunoModal(opIni);
       seleccionarDefAlmuerzoModal(almIni);
+      actualizarAvisoVigenciaDefectoModal();
 
       document.getElementById('modal-menu-defecto').style.display = 'flex';
     }
 
     function cerrarModalMenuDefecto() {
       document.getElementById('modal-menu-defecto').style.display = 'none';
+    }
+
+    function obtenerSeleccionActualModalDefecto() {
+      let nuevoDesDef = 'NO';
+      if (DEF_MODAL_DES === 'OP2') nuevoDesDef = 'OP2';
+      else if (DEF_MODAL_DES === 'OP1') {
+        const p1 = (document.getElementById('sel-def-pan1') && document.getElementById('sel-def-pan1').value) || PANES_POR_DEFECTO[0];
+        const p2 = (document.getElementById('sel-def-pan2') && document.getElementById('sel-def-pan2').value) || p1;
+        nuevoDesDef = `OP1|${p1}|${p2}`;
+      } else if (DEF_MODAL_DES === 'OP3') {
+        const p1 = (document.getElementById('sel-def-pan1') && document.getElementById('sel-def-pan1').value) || PANES_POR_DEFECTO[0];
+        nuevoDesDef = `OP3|${p1}`;
+      }
+      return { desDef: nuevoDesDef, almDef: DEF_MODAL_ALM || 'NO' };
+    }
+
+    function obtenerProximaFechaVigenteDefectoApp(tipoServicio, cfgObj) {
+      const cfg = cfgObj || STATE.configApp || {};
+      const hoy = obtenerDateLimaActual();
+      const nombres = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+      const colabRef = STATE.colabDoc || STATE.usuario || null;
+      const areaRef = (STATE.usuario && STATE.usuario.area) || (STATE.colabDoc && STATE.colabDoc.area) || '';
+
+      for (let offset = 0; offset <= 30; offset++) {
+        const d = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + offset, 12, 0, 0);
+        const ds = d.getDay();
+        if (ds === 0 || ds === 6) continue;
+        const fIso = formatearFechaISOFromDate(d);
+        if (!esServicioHabilitadoApp(fIso, tipoServicio, cfg)) continue;
+        if (!esEditableEnTiempoReal(fIso, tipoServicio)) continue;
+        if (colabRef && !estaColaboradorActivoEnFechaCliente(colabRef, fIso)) continue;
+        if (estaEnAusenciaGrupalApp(fIso, tipoServicio, areaRef, cfg)) continue;
+        return {
+          fecha: fIso,
+          etiqueta: `${nombres[ds]} ${formatearDiaMesCorto(fIso)}`
+        };
+      }
+      return null;
+    }
+
+    function actualizarAvisoVigenciaDefectoModal() {
+      const box = document.getElementById('box-vigencia-defecto');
+      if (!box || !STATE.usuario) return;
+      const cfg = STATE.configApp || {};
+      const sel = obtenerSeleccionActualModalDefecto();
+      const cambioDes = (sel.desDef !== (STATE.usuario.desDef || 'NO'));
+      const cambioAlm = (sel.almDef !== (STATE.usuario.almDef || 'NO'));
+      const vigDes = obtenerProximaFechaVigenteDefectoApp('DESAYUNO', cfg);
+      const vigAlm = obtenerProximaFechaVigenteDefectoApp('ALMUERZO', cfg);
+
+      if (cambioDes && !cambioAlm && vigDes) {
+        box.textContent = `Aplica para desayuno desde el ${vigDes.etiqueta} por horario de corte.`;
+      } else if (!cambioDes && cambioAlm && vigAlm) {
+        box.textContent = `Aplica para almuerzo desde el ${vigAlm.etiqueta} por horario de corte.`;
+      } else if (vigDes && vigAlm) {
+        if (vigDes.fecha === vigAlm.fecha) {
+          box.textContent = `Los cambios aplican desde el ${vigDes.etiqueta} por horario de corte.`;
+        } else {
+          box.textContent = `Por horario de corte, aplica desde: Desayuno (${vigDes.etiqueta}) · Almuerzo (${vigAlm.etiqueta}).`;
+        }
+      } else {
+        box.textContent = 'Los cambios aplican a tus próximos días habilitados por horario de corte.';
+      }
     }
 
     function seleccionarDefDesayunoModal(op) {
@@ -2752,6 +2820,7 @@
         wrapPanes.style.display = 'none';
         lblOp2.style.display = 'none';
       }
+      actualizarAvisoVigenciaDefectoModal();
     }
 
     function seleccionarDefAlmuerzoModal(op) {
@@ -2759,6 +2828,44 @@
       document.getElementById('def-alm-NO').className = 'def-seg-btn ' + (op === 'NO' ? 'sel-no' : '');
       document.getElementById('def-alm-REGULAR').className = 'def-seg-btn ' + (op === 'REGULAR' ? 'sel-reg' : '');
       document.getElementById('def-alm-ALTERNATIVO').className = 'def-seg-btn ' + (op === 'ALTERNATIVO' ? 'sel-alt' : '');
+      actualizarAvisoVigenciaDefectoModal();
+    }
+
+    function obtenerDiasHabilesACongelarApp(cfg) {
+      const hoy = obtenerDateLimaActual();
+      const hoyStr = formatearFechaISOFromDate(hoy);
+      const ciclos = (cfg && Array.isArray(cfg.ciclosConfig) && cfg.ciclosConfig.length > 0)
+        ? cfg.ciclosConfig.slice().sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)))
+        : [
+            { id: '2026-10', nombre: 'Octubre 2026', inicio: '2026-09-25', fin: '2026-10-26' },
+            { id: '2026-11', nombre: 'Noviembre 2026', inicio: '2026-10-27', fin: '2026-11-24' },
+            { id: '2026-12', nombre: 'Diciembre 2026', inicio: '2026-11-25', fin: '2026-12-24' },
+            { id: '2027-01', nombre: 'Enero 2027', inicio: '2026-12-25', fin: '2027-01-24' }
+          ];
+      const idxActual = ciclos.findIndex(c => hoyStr >= c.inicio && hoyStr <= c.fin);
+      const cicloActual = obtenerCicloActualCliente(cfg);
+      let inicioStr = cicloActual.inicioStr;
+
+      // Si estamos dentro de los 15 días posteriores al cierre del ciclo anterior, protegerlo también
+      if (idxActual > 0 && ciclos[idxActual - 1] && ciclos[idxActual - 1].inicio && ciclos[idxActual - 1].fin) {
+        const pFinAnt = ciclos[idxActual - 1].fin.split('-');
+        const finAntDate = new Date(Number(pFinAnt[0]), Number(pFinAnt[1]) - 1, Number(pFinAnt[2]), 23, 59, 59);
+        const diasDesdeCierre = (hoy.getTime() - finAntDate.getTime()) / 86400000;
+        if (diasDesdeCierre <= 15) {
+          inicioStr = ciclos[idxActual - 1].inicio;
+        }
+      }
+
+      const topeDate = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + 4, 23, 59, 59);
+      const pIni = inicioStr.split('-');
+      const cursor = new Date(Number(pIni[0]), Number(pIni[1]) - 1, Number(pIni[2]), 12, 0, 0);
+      const lista = [];
+      while (cursor <= topeDate) {
+        const ds = cursor.getDay();
+        if (ds >= 1 && ds <= 5) lista.push(formatearFechaISOFromDate(cursor));
+        cursor.setDate(cursor.getDate() + 1);
+      }
+      return lista;
     }
 
     async function guardarMenuDefectoUsuario() {
@@ -2778,12 +2885,24 @@
       const nuevoAlmDef = DEF_MODAL_ALM || 'NO';
       const desTexto = convertirDesACodigoTextoApp(nuevoDesDef);
 
+      const oldDesDef = STATE.usuario.desDef || 'NO';
+      const oldAlmDef = STATE.usuario.almDef || 'NO';
+      const cambioDes = (nuevoDesDef !== oldDesDef);
+      const cambioAlm = (nuevoAlmDef !== oldAlmDef);
+
+      if (!cambioDes && !cambioAlm) {
+        cerrarModalMenuDefecto();
+        mostrarToast('Tu menú por defecto no tuvo cambios.');
+        return;
+      }
+
       const btn = document.getElementById('btn-guardar-menu-defecto');
       btn.disabled = true;
       btn.textContent = 'Guardando...';
 
       try {
         const dni = STATE.usuario.dni;
+        const cfg = STATE.configApp || {};
         const tsCorto = obtenerTimestampCortoLima();
         const batch = db.batch();
 
@@ -2794,32 +2913,77 @@
           almDef: nuevoAlmDef
         }, { merge: true });
 
-        // 2. Propagar a días abiertos de Mi Semana que ya tenían documento personalizado en reservas/
+        const colabAntes = {
+          ...(STATE.colabDoc || {}),
+          dni: dni,
+          area: STATE.usuario.area || (STATE.colabDoc && STATE.colabDoc.area) || '',
+          desDef: oldDesDef,
+          almDef: oldAlmDef,
+          estado: STATE.usuario.estado || 'ACTIVO',
+          fechaIngreso: STATE.usuario.fechaIngreso || (STATE.colabDoc && STATE.colabDoc.fechaIngreso) || '',
+          fechaInicioEstado: STATE.usuario.fechaInicioEstado || '',
+          fechaFinEstado: STATE.usuario.fechaFinEstado || ''
+        };
+
+        const patchesPorFecha = {};
+        const asegurarPatch = (f) => {
+          if (!patchesPorFecha[f]) patchesPorFecha[f] = { fecha: f, dni: dni };
+          return patchesPorFecha[f];
+        };
+
+        // 2. Congelar en reservas/ los días ya cerrados del ciclo sin registro previo (evita cambios retroactivos)
+        const diasCongelar = obtenerDiasHabilesACongelarApp(cfg);
+        diasCongelar.forEach(f => {
+          if (!estaColaboradorActivoEnFechaCliente(colabAntes, f)) return;
+          const docPrev = STATE.reservasMap[f] || null;
+          if (cambioDes && esServicioHabilitadoApp(f, 'DESAYUNO', cfg) && !esEditableEnTiempoReal(f, 'DESAYUNO') && !(docPrev && docPrev.des)) {
+            const p = asegurarPatch(f);
+            p.des = obtenerDefectoEfectivoApp(colabAntes, f, 'DESAYUNO', cfg);
+            p.tsDes = 'Por defecto';
+          }
+          if (cambioAlm && esServicioHabilitadoApp(f, 'ALMUERZO', cfg) && !esEditableEnTiempoReal(f, 'ALMUERZO') && !(docPrev && docPrev.alm)) {
+            const p = asegurarPatch(f);
+            p.alm = obtenerDefectoEfectivoApp(colabAntes, f, 'ALMUERZO', cfg);
+            p.tsAlm = 'Por defecto';
+          }
+        });
+
+        // 3. Propagar solo a días abiertos de Mi Semana que ya tenían documento personalizado en reservas/
         const diasEvaluar = (STATE.diasSemana || []).slice();
         if (STATE.diaHoy && !diasEvaluar.some(x => x.fecha === STATE.diaHoy.fecha)) diasEvaluar.push(STATE.diaHoy);
 
         diasEvaluar.forEach(d => {
           if (!d || !d.fecha) return;
-          const patchRes = {};
-          const teniaDoc = !!STATE.reservasMap[d.fecha];
-          if (d.puedeEditarDesayuno && esEditableEnTiempoReal(d.fecha, 'DESAYUNO') && !estaEnAusenciaGrupalApp(d.fecha, 'DESAYUNO', STATE.usuario.area)) {
+          const docPrev = STATE.reservasMap[d.fecha] || null;
+          if (cambioDes && d.puedeEditarDesayuno && esEditableEnTiempoReal(d.fecha, 'DESAYUNO') && !estaEnAusenciaGrupalApp(d.fecha, 'DESAYUNO', STATE.usuario.area)) {
             d.desayuno = nuevoDesDef;
             if (d.esHoyFisico && STATE.hoyFisico) STATE.hoyFisico.reservoDes = (nuevoDesDef !== 'NO');
-            if (teniaDoc) { patchRes.des = nuevoDesDef; patchRes.tsDes = tsCorto; }
+            if (docPrev && docPrev.des) {
+              const p = asegurarPatch(d.fecha);
+              p.des = nuevoDesDef;
+              p.tsDes = tsCorto;
+            }
           }
-          if (d.puedeEditarAlmuerzo && esEditableEnTiempoReal(d.fecha, 'ALMUERZO') && !estaEnAusenciaGrupalApp(d.fecha, 'ALMUERZO', STATE.usuario.area)) {
+          if (cambioAlm && d.puedeEditarAlmuerzo && esEditableEnTiempoReal(d.fecha, 'ALMUERZO') && !estaEnAusenciaGrupalApp(d.fecha, 'ALMUERZO', STATE.usuario.area)) {
             d.almuerzo = nuevoAlmDef;
             if (d.esHoyFisico && STATE.hoyFisico) STATE.hoyFisico.reservoAlm = (nuevoAlmDef !== 'NO');
-            if (teniaDoc) { patchRes.alm = nuevoAlmDef; patchRes.tsAlm = tsCorto; }
-          }
-          if (Object.keys(patchRes).length > 0) {
-            patchRes.fecha = d.fecha;
-            patchRes.dni = dni;
-            batch.set(db.collection('reservas').doc(`${d.fecha}_${dni}`), patchRes, { merge: true });
+            if (docPrev && docPrev.alm) {
+              const p = asegurarPatch(d.fecha);
+              p.alm = nuevoAlmDef;
+              p.tsAlm = tsCorto;
+            }
           }
         });
 
+        Object.keys(patchesPorFecha).forEach(f => {
+          batch.set(db.collection('reservas').doc(`${f}_${dni}`), patchesPorFecha[f], { merge: true });
+        });
+
         await conTimeoutPromesa(batch.commit(), 9000);
+
+        Object.keys(patchesPorFecha).forEach(f => {
+          STATE.reservasMap[f] = Object.assign({}, STATE.reservasMap[f] || {}, patchesPorFecha[f]);
+        });
 
         STATE.usuario.desDef = nuevoDesDef;
         STATE.usuario.almDef = nuevoAlmDef;
@@ -2839,7 +3003,19 @@
         btn.disabled = false;
         btn.textContent = 'Guardar';
         cerrarModalMenuDefecto();
-        mostrarToast('Tu menú por defecto se actualizó.');
+        const vigDesPost = cambioDes ? obtenerProximaFechaVigenteDefectoApp('DESAYUNO', cfg) : null;
+        const vigAlmPost = cambioAlm ? obtenerProximaFechaVigenteDefectoApp('ALMUERZO', cfg) : null;
+        let msgVig = 'Menú actualizado.';
+        if (vigDesPost && vigAlmPost) {
+          msgVig = (vigDesPost.fecha === vigAlmPost.fecha)
+            ? `Menú actualizado. Aplica desde el ${vigDesPost.etiqueta}.`
+            : `Menú actualizado. Desayuno desde ${vigDesPost.etiqueta} · Almuerzo desde ${vigAlmPost.etiqueta}.`;
+        } else if (vigDesPost) {
+          msgVig = `Menú actualizado. Aplica para desayuno desde el ${vigDesPost.etiqueta}.`;
+        } else if (vigAlmPost) {
+          msgVig = `Menú actualizado. Aplica para almuerzo desde el ${vigAlmPost.etiqueta}.`;
+        }
+        mostrarToast(msgVig, 4500);
       } catch (e) {
         btn.disabled = false;
         btn.textContent = 'Guardar';
@@ -3633,15 +3809,60 @@
       const cicloMensual = obtenerCicloActualCliente(cfg);
       const tarifas = obtenerTarifasCliente(colab.tramo, cfg);
 
-      // Auto-reactivación silenciosa si ya venció la fecha de ausencia
+      // Auto-reactivación segura si ya venció la fecha de ausencia (congela días de ausencia para proteger planilla)
       if (esEstadoAusenciaCliente(colab.estado) && colab.fechaFinEstado && hoyStr > colab.fechaFinEstado) {
+        const fFinAnt = colab.fechaFinEstado;
+        const fIniAnt = colab.fechaInicioEstado || cicloMensual.inicioStr;
+        const batchAuto = db.batch();
+        let opsAuto = 0;
+
+        if (fIniAnt && fFinAnt && fIniAnt <= fFinAnt) {
+          const pI = fIniAnt.split('-');
+          const pF = fFinAnt.split('-');
+          const dCur = new Date(Number(pI[0]), Number(pI[1]) - 1, Number(pI[2]), 12, 0, 0);
+          const dFin = new Date(Number(pF[0]), Number(pF[1]) - 1, Number(pF[2]), 12, 0, 0);
+          const minDate = new Date(dFin.getFullYear(), dFin.getMonth(), dFin.getDate() - 45, 12, 0, 0);
+          if (dCur < minDate) dCur.setTime(minDate.getTime());
+
+          while (dCur <= dFin) {
+            const ds = dCur.getDay();
+            if (ds >= 1 && ds <= 5) {
+              const fAus = formatearFechaISOFromDate(dCur);
+              const docPrev = reservasMap[fAus] || null;
+              const asistPrev = asistenciasMap[fAus] || { des: false, alm: false };
+              const patchAus = {};
+              if (esServicioHabilitadoApp(fAus, 'DESAYUNO', cfg) && !asistPrev.des && !(docPrev && docPrev.des)) {
+                patchAus.des = 'NO';
+                patchAus.tsDes = 'Ausente (RRHH)';
+              }
+              if (esServicioHabilitadoApp(fAus, 'ALMUERZO', cfg) && !asistPrev.alm && !(docPrev && docPrev.alm)) {
+                patchAus.alm = 'NO';
+                patchAus.tsAlm = 'Ausente (RRHH)';
+              }
+              if (Object.keys(patchAus).length > 0) {
+                patchAus.fecha = fAus;
+                patchAus.dni = colab.dni;
+                reservasMap[fAus] = Object.assign({}, docPrev || {}, patchAus);
+                batchAuto.set(db.collection('reservas').doc(`${fAus}_${colab.dni}`), patchAus, { merge: true });
+                opsAuto++;
+              }
+            }
+            dCur.setDate(dCur.getDate() + 1);
+          }
+        }
+
         colab.estado = 'ACTIVO';
         colab.fechaInicioEstado = '';
         colab.fechaFinEstado = '';
-        db.collection('colaboradores').doc(colab.dni).set(
-          { estado: 'ACTIVO', fechaInicioEstado: '', fechaFinEstado: '' },
-          { merge: true }
-        ).catch(() => {});
+        batchAuto.update(db.collection('colaboradores').doc(colab.dni), {
+          estado: 'ACTIVO',
+          fechaInicioEstado: '',
+          fechaFinEstado: ''
+        });
+        opsAuto++;
+        if (opsAuto > 0) {
+          batchAuto.commit().catch(() => {});
+        }
       }
 
       // 1. Historial del ciclo vigente (regla dual: antes del arranque solo asistencias reales; desde arranque cobro al corte)
